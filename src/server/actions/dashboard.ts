@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireAgency } from "@/server/auth-context";
 import { logActivity } from "@/server/activity";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { runAutomationsForActivity } from "@/server/services/automation-engine";
 
 export type DashboardActionResult = { ok: true } | { ok: false; error: string };
@@ -20,7 +21,7 @@ function formatMoney(n: number) {
  * on invoice creation (src/server/actions/invoices.ts) — no new template.
  */
 export async function sendInvoiceReminder(invoiceId: string): Promise<DashboardActionResult> {
-  const { agencyId } = await requireAgency();
+  const { agencyId, userId } = await requireAgency();
 
   const invoice = await db.invoice.findFirst({
     where: { id: invoiceId, agencyId, deletedAt: null },
@@ -38,8 +39,7 @@ export async function sendInvoiceReminder(invoiceId: string): Promise<DashboardA
   }
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.trysarion.com";
-  const { sendEmailSafe } = await import("@/lib/email");
-  await sendEmailSafe("invoiceAvailable", invoice.client.email, {
+  const sent = await sendAgencyEmail({ agencyId, userId }, "invoiceAvailable", invoice.client.email, {
     invoiceNumber: invoice.number,
     amount: formatMoney(Number(invoice.total)),
     dueDate: invoice.dueDate
@@ -48,6 +48,7 @@ export async function sendInvoiceReminder(invoiceId: string): Promise<DashboardA
     invoiceUrl: `${appUrl}/portal/${invoice.client.portalToken}`,
     fromAgency: invoice.agency.name,
   });
+  if (!sent.ok) return { ok: false, error: sent.error };
 
   return { ok: true };
 }

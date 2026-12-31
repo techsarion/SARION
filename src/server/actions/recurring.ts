@@ -149,7 +149,12 @@ export async function cancelSubscription(subscriptionId: string): Promise<Simple
 }
 
 export async function generateNow(subscriptionId: string): Promise<SimpleResult> {
-  const { agencyId } = await requireOwner();
+  const { agencyId, userId } = await requireOwner();
+
+  // Generating can email the client (autoSend).
+  const verificationError = await requireVerifiedEmailOrError(userId);
+  if (verificationError) return { ok: false, error: verificationError };
+
   const owned = await db.subscription.findFirst({ where: { id: subscriptionId, agencyId }, select: { id: true } });
   if (!owned) return { ok: false, error: "Subscription not found." };
 

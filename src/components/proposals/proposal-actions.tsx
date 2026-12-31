@@ -38,7 +38,9 @@ export function ProposalActions({
       const result = await sendProposal(proposalId);
       if (!result.ok) toast.error(result.error);
       else {
-        toast.success("Proposal sent");
+        // The share link is live either way; only the email may have been refused.
+        if (result.emailNotice) toast.warning(result.emailNotice);
+        else toast.success("Proposal sent");
         router.refresh();
       }
     });

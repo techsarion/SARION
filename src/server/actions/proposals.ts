@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireAgency, requireVerifiedEmailOrError } from "@/server/auth-context";
 import { logActivity } from "@/server/activity";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { runAutomationsForActivity } from "@/server/services/automation-engine";
 import { generateInvoiceNumber } from "@/server/services/invoice-number";
 import { checkLimit } from "@/server/services/plan-limits";
@@ -248,7 +249,9 @@ export async function duplicateProposal(proposalId: string): Promise<ActionResul
 }
 
 /** Send the proposal to the client — status=sent, emails the share link. */
-export async function sendProposal(proposalId: string): Promise<SimpleResult> {
+export async function sendProposal(
+  proposalId: string,
+): Promise<{ ok: true; emailNotice?: string } | { ok: false; error: string }> {
   const { agencyId, userId } = await requireAgency();
 
   const verificationError = await requireVerifiedEmailOrError(userId);
@@ -272,6 +275,7 @@ export async function sendProposal(proposalId: string): Promise<SimpleResult> {
 
   if (!proposal) return { ok: false, error: "Proposal not found." };
 
+  let emailNotice: string | undefined;
   if (proposal.clientId) {
     try {
       const [client, agency] = await Promise.all([
@@ -280,12 +284,12 @@ export async function sendProposal(proposalId: string): Promise<SimpleResult> {
       ]);
       if (client?.email) {
         const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.trysarion.com";
-        const { sendEmailSafe } = await import("@/lib/email");
-        await sendEmailSafe("proposalShared", client.email, {
+        const sent = await sendAgencyEmail({ agencyId, userId }, "proposalShared", client.email, {
           proposalName: proposal.name,
           proposalUrl: `${appUrl}/p/${proposal.shareToken}`,
           fromAgency: agency?.name,
         });
+        if (!sent.ok) emailNotice = sent.error;
       }
     } catch (err) {
       console.error("[proposals] send email failed:", err);
@@ -294,7 +298,7 @@ export async function sendProposal(proposalId: string): Promise<SimpleResult> {
 
   revalidatePath("/proposals");
   revalidatePath(`/proposals/${proposalId}`);
-  return { ok: true };
+  return { ok: true, emailNotice };
 }
 
 export async function cancelProposal(proposalId: string): Promise<SimpleResult> {
