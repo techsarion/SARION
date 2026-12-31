@@ -34,6 +34,15 @@ export const auth = betterAuth({
     ...(process.env.NODE_ENV === "production" ? [] : ["http://localhost:3000", "http://localhost:3001"]),
   ],
   database: prismaAdapter(db, { provider: "postgresql" }),
+  advanced: {
+    // better-auth 1.7 skips multi-hop values, and with no usable header every
+    // visitor would share one rate-limit bucket. On Vercel, trust only its own
+    // headers. VERCEL is set by the platform, not by us.
+    ipAddress: {
+      ipAddressHeaders:
+        process.env.VERCEL === "1" ? ["x-vercel-forwarded-for", "x-real-ip"] : ["x-forwarded-for"],
+    },
+  },
   emailAndPassword: {
     enabled: true,
     autoSignIn: true,

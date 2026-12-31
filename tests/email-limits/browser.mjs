@@ -123,6 +123,25 @@ try {
     assert.equal(await used(), 5);
   });
 
+  await step("a server action cannot reach another workspace's invoice", async () => {
+    const other = await db.agency.create({ data: { name: "Other" } });
+    const c = await db.client.create({ data: { agencyId: other.id, name: "Victim", email: "victim@example.test" } });
+    const foreign = await db.invoice.create({ data: { agencyId: other.id, clientId: c.id, number: "INV-X", total: 1 } });
+    let swapped = 0;
+    const swap = (req) => {
+      if (req.method() !== "POST" || !req.headers()["next-action"]) return req.continue();
+      swapped++;
+      return req.continue({ postData: JSON.stringify([foreign.id]) });
+    };
+    await page.setRequestInterception(true);
+    page.on("request", swap);
+    await remind(); await toast("Invoice not found");
+    page.off("request", swap);
+    await page.setRequestInterception(false);
+    assert.equal(swapped, 1);
+    assert.equal(sentToClients(), 5);
+  });
+
   await db.$executeRaw`UPDATE "RateLimitHit" SET "count" = 9 WHERE "key" = ${key}`;
   await step("the 10th email is sent, the 11th refused on every path", async () => {
     await remind(); await toast("Reminder sent");
