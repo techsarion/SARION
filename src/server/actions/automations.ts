@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 
 import { db } from "@/lib/db";
-import { requireAgency } from "@/server/auth-context";
+import { requireAgency, requireVerifiedEmailOrError } from "@/server/auth-context";
 import { isKnownTrigger, isBillingTrigger } from "@/lib/automation-triggers";
 import { AUTOMATION_ACTION_TYPES, type AutomationActionConfig } from "@/lib/automation-actions";
 import type { AutomationCondition } from "@/lib/automation-conditions";
@@ -48,6 +48,14 @@ function toJson<T>(value: T): Prisma.InputJsonValue {
   return value as unknown as Prisma.InputJsonValue;
 }
 
+/**
+ * Emails are checked against the automation's creator when they are sent, so an
+ * unverified teammate must not be able to write, enable or run one either.
+ */
+function sendsEmail(actions: unknown): boolean {
+  return Array.isArray(actions) && actions.some((a) => (a as { type?: unknown } | null)?.type === "send_email");
+}
+
 // Billing automations move money or contact clients about money — restrict
 // their create/edit/delete/duplicate/toggle to the agency owner. Roles are
 // currently just owner|member (see prisma schema.prisma `enum Role`); when
@@ -70,6 +78,10 @@ export async function createAutomation(input: AutomationInput): Promise<ActionRe
   if (isBillingTrigger(parsed.data.triggerType) && role !== "owner") {
     return { ok: false, error: BILLING_AUTOMATION_ERROR };
   }
+  if (sendsEmail(parsed.data.actions)) {
+    const verificationError = await requireVerifiedEmailOrError(userId);
+    if (verificationError) return { ok: false, error: verificationError };
+  }
 
   const automation = await db.automation.create({
     data: {
@@ -91,7 +103,7 @@ export async function updateAutomation(
   automationId: string,
   input: AutomationInput,
 ): Promise<ActionResult> {
-  const { agencyId, role } = await requireAgency();
+  const { agencyId, userId, role } = await requireAgency();
 
   const parsed = automationSchema.safeParse(input);
   if (!parsed.success) {
@@ -108,6 +120,11 @@ export async function updateAutomation(
     if (isBillingTrigger(existing.triggerType) || isBillingTrigger(parsed.data.triggerType)) {
       return { ok: false, error: BILLING_AUTOMATION_ERROR };
     }
+  }
+
+  if (sendsEmail(parsed.data.actions)) {
+    const verificationError = await requireVerifiedEmailOrError(userId);
+    if (verificationError) return { ok: false, error: verificationError };
   }
 
   const { count } = await db.automation.updateMany({
@@ -146,15 +163,20 @@ export async function deleteAutomation(automationId: string): Promise<SimpleResu
 }
 
 export async function toggleAutomationEnabled(automationId: string): Promise<SimpleResult> {
-  const { agencyId, role } = await requireAgency();
+  const { agencyId, userId, role } = await requireAgency();
 
   const existing = await db.automation.findFirst({
     where: { id: automationId, agencyId },
-    select: { enabled: true, triggerType: true },
+    select: { enabled: true, triggerType: true, actions: true },
   });
   if (!existing) return { ok: false, error: "Automation not found." };
   if (role !== "owner" && isBillingTrigger(existing.triggerType)) {
     return { ok: false, error: BILLING_AUTOMATION_ERROR };
+  }
+
+  if (!existing.enabled && sendsEmail(existing.actions)) {
+    const verificationError = await requireVerifiedEmailOrError(userId);
+    if (verificationError) return { ok: false, error: verificationError };
   }
 
   await db.automation.update({ where: { id: automationId }, data: { enabled: !existing.enabled } });
@@ -189,12 +211,19 @@ export async function duplicateAutomation(automationId: string): Promise<ActionR
 }
 
 export async function runAutomationManually(automationId: string): Promise<SimpleResult> {
-  const { agencyId, role } = await requireAgency();
+  const { agencyId, userId, role } = await requireAgency();
 
-  if (role !== "owner") {
-    const existing = await db.automation.findFirst({ where: { id: automationId, agencyId }, select: { triggerType: true } });
-    if (!existing) return { ok: false, error: "Automation not found." };
-    if (isBillingTrigger(existing.triggerType)) return { ok: false, error: BILLING_AUTOMATION_ERROR };
+  const existing = await db.automation.findFirst({
+    where: { id: automationId, agencyId },
+    select: { triggerType: true, actions: true },
+  });
+  if (!existing) return { ok: false, error: "Automation not found." };
+  if (role !== "owner" && isBillingTrigger(existing.triggerType)) {
+    return { ok: false, error: BILLING_AUTOMATION_ERROR };
+  }
+  if (sendsEmail(existing.actions)) {
+    const verificationError = await requireVerifiedEmailOrError(userId);
+    if (verificationError) return { ok: false, error: verificationError };
   }
 
   const status = await runAutomationManuallyById(agencyId, automationId);

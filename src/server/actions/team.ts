@@ -6,7 +6,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireAgency, requireVerifiedEmailOrError } from "@/server/auth-context";
 import { logActivity } from "@/server/activity";
-import { sendInviteEmail } from "@/lib/email";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { checkLimit } from "@/server/services/plan-limits";
 import { captureServer } from "@/lib/posthog-server";
 import { ANALYTICS_EVENTS } from "@/lib/analytics-events";
@@ -22,7 +22,8 @@ export interface InviteInput {
 }
 
 export type InviteResult =
-  | { ok: true; token: string }
+  // emailNotice: the invite link works, but the invite email was not sent.
+  | { ok: true; token: string; emailNotice?: string }
   | {
       ok: false;
       error: string;
@@ -133,24 +134,25 @@ export async function inviteTeamMember(
 
   // Send invite email — non-fatal: a failure here should not block the UI.
   // The invite token is still valid and the owner can copy/share the link.
+  let emailNotice: string | undefined;
   try {
     const agency = await db.agency.findUnique({
       where: { id: agencyId },
       select: { name: true },
     });
     const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.trysarion.com";
-    await sendInviteEmail({
-      to: email,
+    const sent = await sendAgencyEmail({ agencyId, userId }, "teamInvite", email, {
       toName: name,
       agencyName: agency?.name ?? "Your agency",
       inviteUrl: `${appUrl}/signup?invite=${invite.token}`,
       expiryDays: INVITE_TTL_DAYS,
     });
+    if (!sent.ok) emailNotice = sent.error;
   } catch (err) {
     console.error("[invite] Failed to send invite email:", err);
   }
 
-  return { ok: true, token: invite.token };
+  return { ok: true, token: invite.token, emailNotice };
 }
 
 export type RemoveMemberResult = { ok: true } | { ok: false; error: string };

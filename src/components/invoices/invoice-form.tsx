@@ -154,6 +154,7 @@ export function InvoiceForm({
       }
 
       toast.success(mode === "create" ? "Invoice created" : "Invoice updated");
+      if (result.emailNotice) toast.warning(result.emailNotice);
       router.push(`/invoices/${result.invoiceId}`);
       router.refresh();
     });

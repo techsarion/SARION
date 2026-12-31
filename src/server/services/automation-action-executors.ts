@@ -2,6 +2,7 @@ import "server-only";
 
 import { db } from "@/lib/db";
 import { logActivity } from "@/server/activity";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { generateInvoiceNumber } from "@/server/services/invoice-number";
 import type { AutomationActionConfig } from "@/lib/automation-actions";
 
@@ -304,12 +305,13 @@ async function executeSendEmail(
   ]);
   if (!client?.email) return { ok: false, message: "Client has no email on file." };
 
-  const { sendEmailSafe } = await import("@/lib/email");
-  await sendEmailSafe("automationNotification", client.email, {
+  const sender = { agencyId, userId: ctx.automationUserId ?? null };
+  const sent = await sendAgencyEmail(sender, "automationNotification", client.email, {
     subject: config.subject,
     message: config.message,
     fromAgency: agency?.name,
   });
+  if (!sent.ok) return { ok: false, message: sent.error };
   return { ok: true, message: `Email sent to ${client.email}.` };
 }
 

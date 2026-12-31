@@ -4,12 +4,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { db } from "@/lib/db";
-import { requireAgency, requireVerifiedEmailOrError } from "@/server/auth-context";
+import { requireAgency } from "@/server/auth-context";
 import { logActivity } from "@/server/activity";
 import { generateInvoiceNumber } from "@/server/services/invoice-number";
 import { checkLimit } from "@/server/services/plan-limits";
 import { captureServer } from "@/lib/posthog-server";
 import { ANALYTICS_EVENTS } from "@/lib/analytics-events";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { runAutomationsForActivity } from "@/server/services/automation-engine";
 
 // --- Validation ----------------------------------------------------------
@@ -61,7 +62,8 @@ export interface InvoiceInput {
 }
 
 export type ActionResult =
-  | { ok: true; invoiceId: string }
+  // emailNotice: the invoice was saved, but its email to the client was not sent.
+  | { ok: true; invoiceId: string; emailNotice?: string }
   | {
       ok: false;
       error: string;
@@ -160,12 +162,11 @@ export async function createInvoice(input: InvoiceInput): Promise<ActionResult> 
   });
 
   // Best-effort invoice delivery — email the client a link to their portal if
-  // we have an address. Never blocks invoice creation. Gated on the sender's
-  // email being verified: an unverified account can still build out invoices
+  // we have an address. Never blocks invoice creation. sendAgencyEmail requires
+  // a verified sender: an unverified account can still build out invoices
   // (exploration stays open), it just can't email clients yet.
-  const emailVerificationError = await requireVerifiedEmailOrError(userId);
+  let emailNotice: string | undefined;
   try {
-    if (emailVerificationError) throw new Error(emailVerificationError);
     const [client, agency] = await Promise.all([
       db.client.findUnique({
         where: { id: invoice.clientId },
@@ -178,8 +179,7 @@ export async function createInvoice(input: InvoiceInput): Promise<ActionResult> 
     ]);
     if (client?.email) {
       const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.trysarion.com";
-      const { sendEmailSafe } = await import("@/lib/email");
-      await sendEmailSafe("invoiceAvailable", client.email, {
+      const sent = await sendAgencyEmail({ agencyId, userId }, "invoiceAvailable", client.email, {
         invoiceNumber: invoice.number,
         amount: formatMoney(total),
         dueDate: invoice.dueDate
@@ -193,23 +193,27 @@ export async function createInvoice(input: InvoiceInput): Promise<ActionResult> 
         fromAgency: agency?.name,
       });
 
-      const sentActivity = await logActivity({
-        agencyId,
-        clientId: invoice.clientId,
-        invoiceId: invoice.id,
-        userId,
-        type: "Invoice Sent",
-        title: "Invoice Sent",
-        description: `Invoice ${invoice.number} was emailed to ${client.name}.`,
-        metadata: { amount: total, number: invoice.number },
-      });
-      await runAutomationsForActivity({
-        agencyId,
-        triggerType: "Invoice Sent",
-        activityId: sentActivity.id,
-        clientId: invoice.clientId,
-        invoiceId: invoice.id,
-      });
+      if (!sent.ok) {
+        emailNotice = sent.error;
+      } else {
+        const sentActivity = await logActivity({
+          agencyId,
+          clientId: invoice.clientId,
+          invoiceId: invoice.id,
+          userId,
+          type: "Invoice Sent",
+          title: "Invoice Sent",
+          description: `Invoice ${invoice.number} was emailed to ${client.name}.`,
+          metadata: { amount: total, number: invoice.number },
+        });
+        await runAutomationsForActivity({
+          agencyId,
+          triggerType: "Invoice Sent",
+          activityId: sentActivity.id,
+          clientId: invoice.clientId,
+          invoiceId: invoice.id,
+        });
+      }
     }
   } catch (err) {
     console.error("[invoices] invoice delivery email failed:", err);
@@ -233,7 +237,7 @@ export async function createInvoice(input: InvoiceInput): Promise<ActionResult> 
     invoiceId: invoice.id,
   });
 
-  return { ok: true, invoiceId: invoice.id };
+  return { ok: true, invoiceId: invoice.id, emailNotice };
 }
 
 // --- Update --------------------------------------------------------------

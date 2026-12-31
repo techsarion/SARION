@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 
 import { db } from "@/lib/db";
 import { logActivity } from "@/server/activity";
+import { sendAgencyEmail } from "@/server/services/agency-email";
 import { runAutomationsForActivity } from "@/server/services/automation-engine";
 import { generateInvoiceNumber } from "@/server/services/invoice-number";
 
@@ -200,14 +201,25 @@ export async function generateForSubscription(subscriptionId: string): Promise<{
         ]);
         if (client?.email) {
           const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.trysarion.com";
-          const { sendEmailSafe } = await import("@/lib/email");
-          await sendEmailSafe("invoiceAvailable", client.email, {
+          const sender = { agencyId: subscription.agencyId, userId: subscription.createdBy };
+          const sent = await sendAgencyEmail(sender, "invoiceAvailable", client.email, {
             invoiceNumber,
             amount: money(Number(subscription.amount)),
             dueDate: invoiceDueDate ? invoiceDueDate.toLocaleDateString("en-US") : undefined,
             invoiceUrl: `${appUrl}/portal/${client.portalToken}`,
             fromAgency: agency?.name,
           });
+          // Nobody is watching a scheduled run, so leave a trace in the feed.
+          if (!sent.ok) {
+            await logActivity({
+              agencyId: subscription.agencyId,
+              clientId: subscription.clientId,
+              userId: subscription.createdBy ?? undefined,
+              type: "Custom Event",
+              title: "Invoice Not Emailed",
+              description: `Invoice ${invoiceNumber} was created. ${sent.error}`,
+            });
+          }
         }
       } catch (err) {
         console.error("[recurring-billing] auto-send email failed:", err);

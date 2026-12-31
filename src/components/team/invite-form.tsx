@@ -39,6 +39,7 @@ export function InviteForm() {
       setInviteLink(link);
       setValues({ name: "", email: "" });
       toast.success("Invite created");
+      if (result.emailNotice) toast.warning(result.emailNotice);
       router.refresh();
     });
   }

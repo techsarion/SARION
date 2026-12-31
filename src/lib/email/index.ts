@@ -8,7 +8,7 @@
  *   • sendEmailSafe(kind, to, data, opts?)  — never throws; logs + returns a
  *     result. Use for BEST-EFFORT paths that must not break the user action
  *     (welcome, billing notices, acknowledgements). Returns { ok }.
- *   • sendPasswordResetEmail / sendInviteEmail / sendContactEmail — back-compat.
+ *   • sendPasswordResetEmail / sendContactEmail — back-compat.
  *
  * Hardening:
  *   • Transient failures (network / 429 / 5xx) are retried with exponential
@@ -200,22 +200,6 @@ export async function sendPasswordResetEmail(
   resetUrl: string,
 ): Promise<void> {
   await sendEmail("passwordReset", to, { resetUrl });
-}
-
-/** Team invite — used by src/server/actions/team.ts. Best-effort there. */
-export async function sendInviteEmail(opts: {
-  to: string;
-  toName: string;
-  agencyName: string;
-  inviteUrl: string;
-  expiryDays: number;
-}): Promise<void> {
-  await sendEmail("teamInvite", opts.to, {
-    toName: opts.toName,
-    agencyName: opts.agencyName,
-    inviteUrl: opts.inviteUrl,
-    expiryDays: opts.expiryDays,
-  });
 }
 
 /**
