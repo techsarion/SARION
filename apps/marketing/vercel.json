@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "hotfix/email-limits": false } },
   "framework": "nextjs",
   "installCommand": "npm ci --include=dev --prefix ../..",
   "buildCommand": "npm run build"
